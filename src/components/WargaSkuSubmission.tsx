@@ -78,15 +78,7 @@ export const WargaSkuSubmission: React.FC<WargaSkuSubmissionProps> = ({
   const myUmkmList = effectiveNik ? umkmList.filter((u) => u.nikPemilik === effectiveNik) : [];
   const mySuratList = effectiveNik ? suratList.filter((s) => s.nikPemohon === effectiveNik) : [];
 
-  const activeKop: KopSuratConfig = propKopSurat || (() => {
-    const saved = localStorage.getItem('si_warga_kop_surat');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {}
-    }
-    return DEFAULT_KOP_SURAT;
-  })();
+  const activeKop: KopSuratConfig = propKopSurat || DEFAULT_KOP_SURAT;
 
   // Modals state
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false);

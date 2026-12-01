@@ -25,11 +25,7 @@ import { WargaUmkmSelfService } from './components/WargaUmkmSelfService';
 import { WargaSkuSubmission } from './components/WargaSkuSubmission';
 import { PengaduanWargaView } from './components/PengaduanWargaView';
 import { 
-  mockUsers, 
-  initialWargaList, 
-  initialUmkmList, 
-  initialSuratList,
-  initialPengaduanList
+  initialUmkmList
 } from './data/mockData';
 import { 
   User, 
@@ -46,11 +42,10 @@ import {
 import { UiTemplateId, UI_TEMPLATES } from './types/theme';
 import { exportFullLaporanExcel } from './utils/excelExporter';
 import {
-  hashPasswordAsync,
   sanitizeSafeImageUrl,
   sanitizeUserForStorage,
-  sanitizeUsersListForStorage,
 } from './utils/security';
+import { apiClient, getAuthToken, setAuthToken } from './services/apiClient';
 import { 
   Palette, 
   Cpu, 
@@ -80,46 +75,17 @@ export default function App() {
     role: 'warga',
   };
 
-  // Authentication State
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return localStorage.getItem('si_warga_is_authenticated') === 'true';
-  });
-  const [currentUser, setCurrentUser] = useState<User>(() => {
-    if (localStorage.getItem('si_warga_is_authenticated') !== 'true') {
-      return GUEST_USER;
-    }
-    const saved = localStorage.getItem('si_warga_current_user');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved) as User;
-        // Authoritative role/identity validation against stored/seed users list
-        const savedUsersRaw = localStorage.getItem('si_warga_users');
-        const authoritativeList: User[] = savedUsersRaw ? JSON.parse(savedUsersRaw) : mockUsers;
-        const authoritativeUser = authoritativeList.find((u) => u.id === parsed.id);
-        if (authoritativeUser) {
-          return sanitizeUserForStorage({
-            ...parsed,
-            role: authoritativeUser.role,
-            nik: authoritativeUser.nik,
-          });
-        }
-      } catch {}
-    }
-    return GUEST_USER;
-  });
+  // Authentication State (Token held strictly in JS memory; never persisted in localStorage)
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [currentUser, setCurrentUser] = useState<User>(GUEST_USER);
   
   // Navigation State
   const [activeTab, setActiveTab] = useState<string>('dashboard');
 
   // Storefront Landing vs Dashboard View State
-  const [currentView, setCurrentView] = useState<'landing' | 'dashboard'>(() => {
-    const isAuth = localStorage.getItem('si_warga_is_authenticated') === 'true';
-    if (!isAuth) return 'landing'; // Pengunjung baru / tamu langsung diarahkan ke Landing Page Toko
-    const saved = localStorage.getItem('si_warga_current_view');
-    return saved === 'landing' ? 'landing' : 'dashboard';
-  });
+  const [currentView, setCurrentView] = useState<'landing' | 'dashboard'>('landing');
 
-  // Shopping Cart State & Persistence
+  // Shopping Cart State & UI Preference Persistence
   const [cartItems, setCartItems] = useState<CartItem[]>(() => {
     const saved = localStorage.getItem('si_warga_cart');
     if (saved) {
@@ -130,16 +96,8 @@ export default function App() {
     return [];
   });
 
-  // Orders State & Persistence
-  const [ordersList, setOrdersList] = useState<PesananProduk[]>(() => {
-    const saved = localStorage.getItem('si_warga_orders');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {}
-    }
-    return [];
-  });
+  // Orders State (Hydrated from NeonDB on login)
+  const [ordersList, setOrdersList] = useState<PesananProduk[]>([]);
 
   // Cart & Checkout Modals State
   const [isCartOpen, setIsCartOpen] = useState<boolean>(false);
@@ -233,15 +191,16 @@ export default function App() {
   };
 
   const handleCompleteOrder = (newOrder: PesananProduk) => {
-    const updated = [newOrder, ...ordersList];
-    setOrdersList(updated);
-    try {
-      localStorage.setItem('si_warga_orders', JSON.stringify(updated));
-    } catch {}
+    setOrdersList((prev) => [newOrder, ...prev]);
     saveCart([]);
+    if (getAuthToken()) {
+      void apiClient.createOrder(newOrder).catch((err) => {
+        console.error('Gagal menyimpan pesanan:', err);
+      });
+    }
   };
 
-  // UI/UX Template State & LocalStorage Persistence
+  // UI/UX Template State & LocalStorage Persistence (UI Preferences Only)
   const [currentTemplateId, setCurrentTemplateId] = useState<UiTemplateId>(() => {
     const saved = localStorage.getItem('si_warga_theme_id') as UiTemplateId;
     return saved && UI_TEMPLATES[saved] ? saved : 'modern-emerald';
@@ -269,98 +228,62 @@ export default function App() {
     localStorage.setItem('si_warga_density', mode);
   };
 
-  // Kop Surat Configuration State & Persistence
-  const [kopSurat, setKopSurat] = useState<KopSuratConfig>(() => {
-    const saved = localStorage.getItem('si_warga_kop_surat');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {}
-    }
-    return DEFAULT_KOP_SURAT;
-  });
+  // Kop Surat Configuration State (Hydrated from NeonDB)
+  const [kopSurat, setKopSurat] = useState<KopSuratConfig>(DEFAULT_KOP_SURAT);
 
   const handleSaveKopSurat = (newConfig: KopSuratConfig) => {
     if (!isAuthenticated || currentUser.role !== 'super_admin') return;
     setKopSurat(newConfig);
-    localStorage.setItem('si_warga_kop_surat', JSON.stringify(newConfig));
+    void apiClient.saveKopSurat(newConfig).catch((err) => {
+      console.error('Gagal menyimpan kop surat:', err);
+    });
   };
 
   // User Profile Modal State
   const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState<boolean>(false);
-  const [usersList, setUsersList] = useState<User[]>(() => {
-    const saved = localStorage.getItem('si_warga_users');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {}
-    }
-    return mockUsers;
-  });
+  const [usersList, setUsersList] = useState<User[]>([]);
 
-  // Migrate any unhashed seed passwords in localStorage to salted PBKDF2-SHA256 hashes
-  useEffect(() => {
-    let cancelled = false;
-    const needsMigration = usersList.some((u) => u.password && !u.passwordHash);
-    if (!needsMigration) return;
-
-    (async () => {
-      const migrated = await Promise.all(
-        usersList.map(async (u) => {
-          if (u.password && !u.passwordHash) {
-            const passwordHash = await hashPasswordAsync(u.password);
-            const { password: _removed, ...rest } = u;
-            return { ...rest, passwordHash };
-          }
-          return sanitizeUserForStorage(u, true);
-        })
-      );
-      if (cancelled) return;
-      setUsersList(migrated);
-      try {
-        localStorage.setItem('si_warga_users', JSON.stringify(sanitizeUsersListForStorage(migrated)));
-      } catch {}
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [usersList]);
-
-  const handleSaveUserProfile = (updatedUser: User) => {
+  const handleSaveUserProfile = async (
+    updatedUser: User,
+    passwordChange?: { currentPassword: string; newPassword: string }
+  ) => {
     if (!isAuthenticated || updatedUser.id !== currentUser.id) return;
-    // Never allow client profile update to escalate its own role
-    const safeSessionUser = sanitizeUserForStorage({ ...updatedUser, role: currentUser.role });
-    setCurrentUser(safeSessionUser);
-    try {
-      localStorage.setItem('si_warga_current_user', JSON.stringify(safeSessionUser));
-    } catch {}
-    setUsersList((prev) => {
-      const next = prev.map((u) =>
-        u.id === updatedUser.id
-          ? sanitizeUserForStorage({ ...updatedUser, role: u.role }, true)
-          : u
-      );
-      try {
-        localStorage.setItem('si_warga_users', JSON.stringify(sanitizeUsersListForStorage(next)));
-      } catch {}
-      return next;
+    const res = await apiClient.updateProfile({
+      name: updatedUser.name,
+      email: updatedUser.email,
+      phone: updatedUser.phone,
+      avatarUrl: updatedUser.avatarUrl,
+      gelarAkademik: updatedUser.gelarAkademik,
+      nip: updatedUser.nip,
+      jenisKelamin: updatedUser.jenisKelamin,
+      tempatLahir: updatedUser.tempatLahir,
+      tanggalLahir: updatedUser.tanggalLahir,
+      statusKepegawaian: updatedUser.statusKepegawaian,
+      jabatan: updatedUser.jabatan,
+      alamatKantor: updatedUser.alamatKantor,
+      rw: updatedUser.rw,
+      rt: updatedUser.rt,
+      ...(passwordChange
+        ? {
+            currentPassword: passwordChange.currentPassword,
+            newPassword: passwordChange.newPassword,
+          }
+        : {}),
     });
 
-    // If the updated user is super_admin, sync with Kop Surat official signer
+    const safeSessionUser = sanitizeUserForStorage({ ...res.user, role: currentUser.role });
+    setCurrentUser(safeSessionUser);
+    setUsersList((prev) =>
+      prev.map((u) => (u.id === safeSessionUser.id ? safeSessionUser : u))
+    );
+
     if (currentUser.role === 'super_admin') {
-      setKopSurat((prev) => {
-        const nextKop = {
-          ...prev,
-          namaPejabat: safeSessionUser.name,
-          nipPejabat: safeSessionUser.nip || prev.nipPejabat,
-        };
-        try {
-          localStorage.setItem('si_warga_kop_surat', JSON.stringify(nextKop));
-        } catch {}
-        return nextKop;
-      });
+      setKopSurat((prev) => ({
+        ...prev,
+        namaPejabat: safeSessionUser.name,
+        nipPejabat: safeSessionUser.nip || prev.nipPejabat,
+      }));
     }
   };
 
@@ -380,57 +303,46 @@ export default function App() {
     }
   };
 
-  // Core Data States
-  const [wargaList, setWargaList] = useState<Warga[]>(() => {
-    const saved = localStorage.getItem('si_warga_warga');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch {}
-    }
-    return initialWargaList;
-  });
+  // Core Data States (Hydrated from NeonDB backend API)
+  const [wargaList, setWargaList] = useState<Warga[]>([]);
+  const [umkmList, setUmkmList] = useState<Umkm[]>(initialUmkmList);
+  const [suratList, setSuratList] = useState<LayananSurat[]>([]);
+  const [pengaduanList, setPengaduanList] = useState<PengaduanWarga[]>([]);
 
-  const [umkmList, setUmkmList] = useState<Umkm[]>(() => {
-    const saved = localStorage.getItem('si_warga_umkm');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch {}
+  const hydratePublicData = async () => {
+    try {
+      const data = await apiClient.getPublicBootstrap();
+      if (Array.isArray(data.umkmList)) setUmkmList(data.umkmList);
+      if (data.kopSurat) setKopSurat(data.kopSurat);
+    } catch (err) {
+      console.error('Gagal memuat etalase publik:', err);
     }
-    return initialUmkmList;
-  });
+  };
 
-  const [suratList, setSuratList] = useState<LayananSurat[]>(initialSuratList);
-  const [pengaduanList, setPengaduanList] = useState<PengaduanWarga[]>(() => {
-    const saved = localStorage.getItem('si_warga_pengaduan');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {}
+  const hydrateAuthenticatedData = async () => {
+    try {
+      const data = await apiClient.getAppData();
+      setUsersList(data.usersList || []);
+      setWargaList(data.wargaList || []);
+      setUmkmList(data.umkmList || []);
+      setSuratList(data.suratList || []);
+      setPengaduanList(data.pengaduanList || []);
+      setOrdersList(data.ordersList || []);
+      if (data.kopSurat) setKopSurat(data.kopSurat);
+    } catch (err) {
+      console.error('Gagal memuat data pengguna:', err);
     }
-    return initialPengaduanList;
-  });
+  };
 
   useEffect(() => {
+    // Bersihkan sisa kredensial lama bila pernah tersimpan di localStorage
     try {
-      localStorage.setItem('si_warga_warga', JSON.stringify(wargaList));
+      localStorage.removeItem('si_warga_users');
+      localStorage.removeItem('si_warga_current_user');
+      localStorage.removeItem('si_warga_is_authenticated');
     } catch {}
-  }, [wargaList]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('si_warga_umkm', JSON.stringify(umkmList));
-    } catch {}
-  }, [umkmList]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('si_warga_pengaduan', JSON.stringify(pengaduanList));
-    } catch {}
-  }, [pengaduanList]);
+    void hydratePublicData();
+  }, []);
 
   // Dynamic context for SKU & Map shortcuts
   const [prefilledSkuWarga, setPrefilledSkuWarga] = useState<Warga | null>(null);
@@ -553,19 +465,15 @@ export default function App() {
     localStorage.setItem('si_warga_read_notifs', JSON.stringify(allIds));
   };
 
-  // Handle Switch User (e.g. between Admin and Warga)
+  // Handle Switch User (Requires re-authentication for different role)
   const handleSwitchUser = (selectedUser: User) => {
     if (!selectedUser || !isAuthenticated) return;
-    // Proteksi RBAC Ketat: User tidak bisa langsung beralih ke Admin, dan Admin tidak bisa langsung beralih ke User tanpa login
-    if (selectedUser.role !== currentUser.role) {
+    if (selectedUser.role !== currentUser.role || selectedUser.id !== currentUser.id) {
       handleLogout();
       return;
     }
     const safeSessionUser = sanitizeUserForStorage(selectedUser);
     setCurrentUser(safeSessionUser);
-    try {
-      localStorage.setItem('si_warga_current_user', JSON.stringify(safeSessionUser));
-    } catch {}
     if (selectedUser.role === 'warga') {
       setActiveTab('warga_dashboard');
     } else {
@@ -579,22 +487,16 @@ export default function App() {
     const safeSessionUser = sanitizeUserForStorage(user);
     setCurrentUser(safeSessionUser);
     setIsAuthenticated(true);
-    try {
-      localStorage.setItem('si_warga_is_authenticated', 'true');
-      localStorage.setItem('si_warga_current_user', JSON.stringify(safeSessionUser));
-    } catch {}
-    
     setIsLoginModalOpen(false);
     setLoginCheckoutNotice(null);
+
+    void hydrateAuthenticatedData();
 
     // If login was triggered by checkout / buy now:
     if (pendingCheckoutAfterLogin) {
       setPendingCheckoutAfterLogin(false);
       setIsCheckoutOpen(true);
       setCurrentView('landing');
-      try {
-        localStorage.setItem('si_warga_current_view', 'landing');
-      } catch {}
     } else {
       if (user.role === 'warga') {
         setActiveTab('warga_dashboard');
@@ -602,42 +504,30 @@ export default function App() {
         setActiveTab('dashboard');
       }
       setCurrentView('dashboard');
-      try {
-        localStorage.setItem('si_warga_current_view', 'dashboard');
-      } catch {}
     }
   };
 
   // Handle Logout
   const handleLogout = () => {
+    setAuthToken(null);
     setIsAuthenticated(false);
     setCurrentUser(GUEST_USER);
-    try {
-      localStorage.removeItem('si_warga_is_authenticated');
-      localStorage.removeItem('si_warga_current_user');
-      localStorage.setItem('si_warga_current_view', 'landing');
-    } catch {}
+    setUsersList([]);
+    setWargaList([]);
+    setSuratList([]);
+    setPengaduanList([]);
+    setOrdersList([]);
     setCurrentView('landing');
+    void hydratePublicData();
   };
 
   // Handle Register New Warga Account (always enforce least-privilege 'warga' role)
   const handleRegisterUser = (newUser: User) => {
-    const safeUser = sanitizeUserForStorage({ ...newUser, role: 'warga' }, true);
-    setUsersList((prev) => {
-      const next = [...prev, safeUser];
-      try {
-        localStorage.setItem('si_warga_users', JSON.stringify(sanitizeUsersListForStorage(next)));
-      } catch {}
-      return next;
-    });
+    const safeUser = sanitizeUserForStorage({ ...newUser, role: 'warga' });
+    setUsersList((prev) => [...prev, safeUser]);
   };
 
-  // Toggle role securely by logging out to let user authenticate with designated credentials
-  const handleQuickToggleRole = () => {
-    handleLogout();
-  };
-
-  // Warga CRUD handlers (Admin-only)
+  // Warga CRUD handlers (Admin-only, persisted to NeonDB)
   const handleSaveWarga = (savedWarga: Warga) => {
     if (!isAuthenticated || !isAdmin) return;
     setWargaList((prev) => {
@@ -649,17 +539,26 @@ export default function App() {
       }
       return [savedWarga, ...prev];
     });
+    void apiClient.saveWarga(savedWarga).catch((err) => {
+      console.error('Gagal menyimpan warga:', err);
+    });
   };
 
   const handleDeleteWarga = (id: string) => {
     if (!isAuthenticated || !isAdmin) return;
     setWargaList((prev) => prev.filter((w) => w.id !== id));
+    void apiClient.deleteWarga(id).catch((err) => {
+      console.error('Gagal menghapus warga:', err);
+    });
   };
 
   const handleDeleteMultipleWarga = (ids: string[]) => {
     if (!isAuthenticated || !isAdmin) return;
     const idSet = new Set(ids);
     setWargaList((prev) => prev.filter((w) => !idSet.has(w.id)));
+    void apiClient.deleteMultipleWarga(ids).catch((err) => {
+      console.error('Gagal menghapus beberapa warga:', err);
+    });
   };
 
   const handleImportWarga = (importedWargaList: Warga[]) => {
@@ -671,60 +570,66 @@ export default function App() {
       });
       return Array.from(nikMap.values());
     });
+    void apiClient.importWarga(importedWargaList).catch((err) => {
+      console.error('Gagal mengimpor warga:', err);
+    });
   };
 
-  // UMKM CRUD handlers (Admin or owning citizen)
+  // UMKM CRUD handlers (Admin or owning citizen, persisted to NeonDB)
   const handleSaveUmkm = (savedUmkm: Umkm) => {
     if (!isAuthenticated) return;
     if (!isAdmin) {
       if (!currentUser.nik || savedUmkm.nikPemilik !== currentUser.nik) return;
     }
+    let payloadToSave: Umkm = savedUmkm;
     setUmkmList((prev) => {
       const idx = prev.findIndex((u) => u.id === savedUmkm.id);
       if (idx >= 0) {
         if (!isAdmin && prev[idx].nikPemilik !== currentUser.nik) return prev;
         const next = [...prev];
-        next[idx] = isAdmin
+        payloadToSave = isAdmin
           ? savedUmkm
           : { ...savedUmkm, statusVerifikasi: prev[idx].statusVerifikasi, skuStatus: prev[idx].skuStatus };
+        next[idx] = payloadToSave;
         return next;
       }
-      const initialRecord = isAdmin
+      payloadToSave = isAdmin
         ? savedUmkm
         : { ...savedUmkm, statusVerifikasi: 'Menunggu Verifikasi' as const, skuStatus: 'Belum Diajukan' as const };
-      return [initialRecord, ...prev];
+      return [payloadToSave, ...prev];
+    });
+    void apiClient.saveUmkm(payloadToSave).catch((err) => {
+      console.error('Gagal menyimpan UMKM:', err);
     });
   };
 
   const handleDeleteUmkm = (id: string) => {
     if (!isAuthenticated) return;
-    setUmkmList((prev) =>
-      prev.filter((u) => {
-        if (u.id !== id) return true;
-        return !(isAdmin || (currentUser.nik && u.nikPemilik === currentUser.nik));
-      })
-    );
+    const target = umkmList.find((u) => u.id === id);
+    if (!target) return;
+    if (!isAdmin && (!currentUser.nik || target.nikPemilik !== currentUser.nik)) return;
+    setUmkmList((prev) => prev.filter((u) => u.id !== id));
+    void apiClient.deleteUmkm(id).catch((err) => {
+      console.error('Gagal menghapus UMKM:', err);
+    });
   };
 
-  // Product CRUD handlers for Katalog Produk (Admin or owning UMKM)
+  // Product CRUD handlers for Katalog Produk (Admin or owning UMKM, persisted to NeonDB)
   const handleSaveProduct = (product: ProdukUmkm, targetUmkmId: string) => {
     if (!isAuthenticated) return;
-    setUmkmList((prev) => {
-      const targetUmkm = prev.find((u) => u.id === targetUmkmId);
-      if (!targetUmkm) return prev;
-      if (!isAdmin && (!currentUser.nik || targetUmkm.nikPemilik !== currentUser.nik)) return prev;
+    const targetUmkm = umkmList.find((u) => u.id === targetUmkmId);
+    if (!targetUmkm) return;
+    if (!isAdmin && (!currentUser.nik || targetUmkm.nikPemilik !== currentUser.nik)) return;
 
-      return prev.map((u) => {
+    setUmkmList((prev) =>
+      prev.map((u) => {
         if (u.id === targetUmkmId) {
           const currentProds = u.produk || [];
           const idx = currentProds.findIndex((p) => p.id === product.id);
-          let newProds: ProdukUmkm[];
-          if (idx >= 0) {
-            newProds = [...currentProds];
-            newProds[idx] = { ...product, umkmId: targetUmkmId };
-          } else {
-            newProds = [{ ...product, umkmId: targetUmkmId }, ...currentProds];
-          }
+          const newProds =
+            idx >= 0
+              ? currentProds.map((p, i) => (i === idx ? { ...product, umkmId: targetUmkmId } : p))
+              : [{ ...product, umkmId: targetUmkmId }, ...currentProds];
           return { ...u, produk: newProds };
         }
         if (
@@ -739,24 +644,28 @@ export default function App() {
           };
         }
         return u;
-      });
+      })
+    );
+    void apiClient.saveProduct(product, targetUmkmId).catch((err) => {
+      console.error('Gagal menyimpan produk:', err);
     });
   };
 
   const handleDeleteProduct = (productId: string, umkmId: string) => {
     if (!isAuthenticated) return;
+    const targetUmkm = umkmList.find((u) => u.id === umkmId);
+    if (!targetUmkm) return;
+    if (!isAdmin && (!currentUser.nik || targetUmkm.nikPemilik !== currentUser.nik)) return;
     setUmkmList((prev) =>
-      prev.map((u) => {
-        if (u.id === umkmId) {
-          if (!isAdmin && (!currentUser.nik || u.nikPemilik !== currentUser.nik)) return u;
-          return {
-            ...u,
-            produk: (u.produk || []).filter((p) => p.id !== productId),
-          };
-        }
-        return u;
-      })
+      prev.map((u) =>
+        u.id === umkmId
+          ? { ...u, produk: (u.produk || []).filter((p) => p.id !== productId) }
+          : u
+      )
     );
+    void apiClient.deleteProduct(productId, umkmId).catch((err) => {
+      console.error('Gagal menghapus produk:', err);
+    });
   };
 
   const handleDeleteMultipleProducts = (productRefs: Array<{ productId: string; umkmId: string }>) => {
@@ -780,6 +689,9 @@ export default function App() {
         return u;
       })
     );
+    void apiClient.deleteMultipleProducts(productRefs).catch((err) => {
+      console.error('Gagal menghapus beberapa produk:', err);
+    });
   };
 
   const handleUpdateVerification = (id: string, status: 'Terverifikasi' | 'Ditolak') => {
@@ -787,9 +699,12 @@ export default function App() {
     setUmkmList((prev) =>
       prev.map((u) => (u.id === id ? { ...u, statusVerifikasi: status } : u))
     );
+    void apiClient.verifyUmkm(id, status).catch((err) => {
+      console.error('Gagal memperbarui verifikasi UMKM:', err);
+    });
   };
 
-  // Surat SKU handlers
+  // Surat SKU handlers (persisted to NeonDB)
   const handleSaveSurat = (newSurat: LayananSurat) => {
     if (!isAuthenticated) return;
     if (!isAdmin && (!currentUser.nik || newSurat.nikPemohon !== currentUser.nik)) return;
@@ -815,6 +730,9 @@ export default function App() {
         )
       );
     }
+    void apiClient.saveSurat(sanitizedSurat).catch((err) => {
+      console.error('Gagal menyimpan surat:', err);
+    });
   };
 
   const handleDeleteSurat = (id: string) => {
@@ -825,6 +743,9 @@ export default function App() {
         return !(isAdmin || (currentUser.nik && s.nikPemohon === currentUser.nik));
       })
     );
+    void apiClient.deleteSurat(id).catch((err) => {
+      console.error('Gagal menghapus surat:', err);
+    });
   };
 
   const handleDeleteMultipleSurat = (ids: string[]) => {
@@ -836,9 +757,12 @@ export default function App() {
         return !(isAdmin || (currentUser.nik && s.nikPemohon === currentUser.nik));
       })
     );
+    void apiClient.deleteMultipleSurat(ids).catch((err) => {
+      console.error('Gagal menghapus beberapa surat:', err);
+    });
   };
 
-  // Pengaduan Warga Handlers
+  // Pengaduan Warga Handlers (persisted to NeonDB)
   const handleSavePengaduan = (newPgd: PengaduanWarga) => {
     if (!isAuthenticated) return;
     if (!isAdmin && (!currentUser.nik || newPgd.nikPelapor !== currentUser.nik)) return;
@@ -853,6 +777,9 @@ export default function App() {
       }
       return [newPgd, ...prev];
     });
+    void apiClient.savePengaduan(newPgd).catch((err) => {
+      console.error('Gagal menyimpan pengaduan:', err);
+    });
   };
 
   const handleDeletePengaduan = (id: string) => {
@@ -863,6 +790,9 @@ export default function App() {
         return !(isAdmin || (currentUser.nik && p.nikPelapor === currentUser.nik));
       })
     );
+    void apiClient.deletePengaduan(id).catch((err) => {
+      console.error('Gagal menghapus pengaduan:', err);
+    });
   };
 
   const handleDeleteMultiplePengaduan = (ids: string[]) => {
@@ -874,6 +804,9 @@ export default function App() {
         return !(isAdmin || (currentUser.nik && p.nikPelapor === currentUser.nik));
       })
     );
+    void apiClient.deleteMultiplePengaduan(ids).catch((err) => {
+      console.error('Gagal menghapus beberapa pengaduan:', err);
+    });
   };
 
   const handleUpdateSuratStatus = (id: string, status: 'Disetujui' | 'Ditolak') => {
@@ -889,6 +822,9 @@ export default function App() {
           : s
       )
     );
+    void apiClient.updateSuratStatus(id, status).catch((err) => {
+      console.error('Gagal memperbarui status surat:', err);
+    });
   };
 
   const handleOpenSkuForWarga = (warga: Warga) => {
@@ -1017,9 +953,6 @@ export default function App() {
           onNavigateToDashboard={() => {
             if (isAuthenticated) {
               setCurrentView('dashboard');
-              try {
-                localStorage.setItem('si_warga_current_view', 'dashboard');
-              } catch {}
             } else {
               setLoginCheckoutNotice('Silakan masuk untuk mengakses Dashboard Layanan Desa Sukamaju.');
               setIsLoginModalOpen(true);
@@ -1090,9 +1023,6 @@ export default function App() {
         wargaList={wargaList}
         onBackToLanding={() => {
           setCurrentView('landing');
-          try {
-            localStorage.setItem('si_warga_current_view', 'landing');
-          } catch {}
         }}
       />
     );
@@ -1117,9 +1047,6 @@ export default function App() {
         onOpenTemplatePicker={() => setIsTemplatePickerOpen(true)}
         onOpenLandingCatalog={() => {
           setCurrentView('landing');
-          try {
-            localStorage.setItem('si_warga_current_view', 'landing');
-          } catch {}
         }}
         wargaCount={isAdmin ? wargaList.length : undefined}
         umkmCount={isAdmin ? umkmList.length : myUmkmCount}
@@ -1294,9 +1221,6 @@ export default function App() {
             <button
               onClick={() => {
                 setCurrentView('landing');
-                try {
-                  localStorage.setItem('si_warga_current_view', 'landing');
-                } catch {}
               }}
               className="h-10 flex items-center gap-1.5 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title="Kunjungi Toko UMKM & Halaman Awal Desa Sukamaju"
@@ -1354,9 +1278,6 @@ export default function App() {
                       onClick={() => {
                         setIsHeaderMenuOpen(false);
                         setCurrentView('landing');
-                        try {
-                          localStorage.setItem('si_warga_current_view', 'landing');
-                        } catch {}
                       }}
                       className="w-full flex items-center justify-between p-2 rounded-xl hover:bg-emerald-50 text-xs font-semibold text-slate-700 hover:text-emerald-900 transition cursor-pointer text-left"
                     >
@@ -1523,6 +1444,8 @@ export default function App() {
                   currentUser={currentUser}
                   initialSelectedUmkm={prefilledSkuUmkm}
                   initialSelectedWarga={prefilledSkuWarga}
+                  kopSurat={kopSurat}
+                  onSaveKopSurat={handleSaveKopSurat}
                 />
               ) : (
                 <WargaSkuSubmission
@@ -1534,6 +1457,7 @@ export default function App() {
                   onDeleteSurat={handleDeleteSurat}
                   onDeleteMultipleSurat={handleDeleteMultipleSurat}
                   initialSelectedUmkm={prefilledSkuUmkm}
+                  kopSurat={kopSurat}
                 />
               )
             )}

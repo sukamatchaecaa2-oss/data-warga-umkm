@@ -1,4 +1,4 @@
-import { Warga, Umkm, User, LayananSurat, PengaduanWarga } from '../types';
+import type { Warga, Umkm, User, LayananSurat, PengaduanWarga } from '../types/index.ts';
 
 export const mockUsers: User[] = [
   {

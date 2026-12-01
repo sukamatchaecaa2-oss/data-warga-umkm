@@ -66,24 +66,14 @@ export const SkuGeneratorModal: React.FC<SkuGeneratorModalProps> = ({
     suratList[0] || null
   );
 
-  // Kop Surat Configuration State & Persistence
-  const [localKopSurat, setLocalKopSurat] = useState<KopSuratConfig>(() => {
-    if (propKopSurat) return propKopSurat;
-    const saved = localStorage.getItem('si_warga_kop_surat');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {}
-    }
-    return DEFAULT_KOP_SURAT;
-  });
+  // Kop Surat Configuration State (Synced from Server / NeonDB)
+  const [localKopSurat, setLocalKopSurat] = useState<KopSuratConfig>(() => propKopSurat || DEFAULT_KOP_SURAT);
   const [isKopEditorOpen, setIsKopEditorOpen] = useState(false);
 
   const currentKopSurat = propKopSurat || localKopSurat;
 
   const handleSaveKopConfig = (newConfig: KopSuratConfig) => {
     setLocalKopSurat(newConfig);
-    localStorage.setItem('si_warga_kop_surat', JSON.stringify(newConfig));
     if (onSaveKopSurat) {
       onSaveKopSurat(newConfig);
     }

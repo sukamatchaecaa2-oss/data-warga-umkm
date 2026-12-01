@@ -13,22 +13,15 @@ import {
   X
 } from 'lucide-react';
 import { User, Warga } from '../types';
-import {
-  clearFailedLogin,
-  getLockoutRemainingSeconds,
-  hashPasswordAsync,
-  recordFailedLogin,
-  sanitizeUserForStorage,
-  verifyPasswordAsync,
-} from '../utils/security';
+import { apiClient, setAuthToken } from '../services/apiClient';
 
 interface LoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoginSuccess: (user: User) => void;
-  availableUsers: User[];
+  availableUsers?: User[];
   onRegisterUser?: (user: User) => void;
-  wargaList: Warga[];
+  wargaList?: Warga[];
   checkoutNotice?: string | null;
 }
 
@@ -36,9 +29,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   isOpen,
   onClose,
   onLoginSuccess,
-  availableUsers,
   onRegisterUser,
-  wargaList,
   checkoutNotice,
 }) => {
   // Mode: 'login' | 'register'
@@ -89,52 +80,23 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       return;
     }
 
-    const lockedSec = getLockoutRemainingSeconds(targetEmail);
-    if (lockedSec > 0) {
-      setErrorMessage(`Terlalu banyak percobaan login gagal. Coba lagi dalam ${lockedSec} detik.`);
-      return;
-    }
-
     setIsLoading(true);
 
     try {
-      const matchedUser = availableUsers.find(
-        (u) =>
-          u.email.toLowerCase() === targetEmail ||
-          u.secondaryEmail?.toLowerCase() === targetEmail ||
-          (u.nik && u.nik === targetEmail)
-      );
-
-      if (!matchedUser) {
-        recordFailedLogin(targetEmail);
-        setIsLoading(false);
-        setErrorMessage('Email/NIK atau password yang Anda masukkan salah.');
-        return;
-      }
-
-      const isValid = await verifyPasswordAsync(targetPassword, matchedUser);
-      if (!isValid) {
-        const lockSec = recordFailedLogin(targetEmail);
-        setIsLoading(false);
-        setErrorMessage(
-          lockSec > 0
-            ? `Terlalu banyak percobaan gagal. Akun dikunci sementara selama ${lockSec} detik.`
-            : 'Email/NIK atau password yang Anda masukkan salah.'
-        );
-        return;
-      }
-
-      clearFailedLogin(targetEmail);
+      const res = await apiClient.login(targetEmail, targetPassword);
+      setAuthToken(res.token);
       setIsLoading(false);
-      setSuccessMessage(`Login berhasil! Selamat datang, ${matchedUser.name}`);
+      setSuccessMessage(`Login berhasil! Selamat datang, ${res.user.name}`);
 
       setTimeout(() => {
-        onLoginSuccess(sanitizeUserForStorage(matchedUser));
+        onLoginSuccess(res.user);
         onClose();
-      }, 400);
-    } catch {
+      }, 300);
+    } catch (err) {
       setIsLoading(false);
-      setErrorMessage('Terjadi kesalahan saat memverifikasi akun.');
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat memverifikasi akun.'
+      );
     }
   };
 
@@ -165,54 +127,31 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setIsLoading(true);
 
     try {
-      const existingUser = availableUsers.find(
-        (u) => u.email.toLowerCase() === regEmail.trim().toLowerCase()
-      );
-
-      if (existingUser) {
-        setIsLoading(false);
-        setErrorMessage('Alamat Gmail ini sudah terdaftar. Silakan langsung login.');
-        return;
-      }
-
-      const existingNik = cleanNik && availableUsers.find((u) => u.nik === cleanNik);
-      if (existingNik) {
-        setIsLoading(false);
-        setErrorMessage('NIK ini sudah memiliki akun terdaftar.');
-        return;
-      }
-
-      const matchedWarga = cleanNik ? wargaList.find((w) => w.nik === cleanNik) : undefined;
-      const passwordHash = await hashPasswordAsync(regPassword);
-
-      const newUser: User = {
-        id: `usr_${Date.now()}`,
+      const res = await apiClient.register({
         name: regNama.trim(),
         email: regEmail.trim().toLowerCase(),
-        passwordHash,
-        role: 'warga',
-        phone: regPhone.trim() || '081234567890',
+        password: regPassword,
         nik: cleanNik || undefined,
-        avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(regNama.trim())}`,
-        jabatan: matchedWarga ? `Warga ${matchedWarga.dusun}` : 'Pengunjung Terdaftar Sukamaju',
-        rw: matchedWarga ? matchedWarga.rw : '01',
-        rt: matchedWarga ? matchedWarga.rt : '01',
-      };
+        phone: regPhone.trim() || undefined,
+      });
 
+      setAuthToken(res.token);
       if (onRegisterUser) {
-        onRegisterUser(newUser);
+        onRegisterUser(res.user);
       }
 
       setIsLoading(false);
       setSuccessMessage('Registrasi berhasil! Anda langsung dialihkan.');
 
       setTimeout(() => {
-        onLoginSuccess(sanitizeUserForStorage(newUser));
+        onLoginSuccess(res.user);
         onClose();
-      }, 400);
-    } catch {
+      }, 300);
+    } catch (err) {
       setIsLoading(false);
-      setErrorMessage('Gagal membuat akun baru. Silakan coba lagi.');
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Gagal membuat akun baru. Silakan coba lagi.'
+      );
     }
   };
 

@@ -26,13 +26,16 @@ import {
   ArrowRightLeft,
 } from 'lucide-react';
 import { User, JenisKelamin } from '../types';
-import { hashPasswordAsync, sanitizeSafeImageUrl, verifyPasswordAsync } from '../utils/security';
+import { sanitizeSafeImageUrl } from '../utils/security';
 
 interface UserProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentUser: User;
-  onSaveUser: (updatedUser: User) => void;
+  onSaveUser: (
+    updatedUser: User,
+    passwordChange?: { currentPassword: string; newPassword: string }
+  ) => Promise<void> | void;
   onLogout?: () => void;
   onSwitchUser?: (user: User) => void;
   availableUsers?: User[];
@@ -196,15 +199,19 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     ...overrides,
   });
 
-  const handleSave = (e?: React.FormEvent) => {
+  const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!namaLengkap.trim()) {
       setErrorMessage('Nama lengkap tidak boleh kosong.');
       return;
     }
-    const updatedUser = buildUpdatedUser();
-    onSaveUser(updatedUser);
-    showToast('Profil pengguna berhasil diperbarui!');
+    try {
+      const updatedUser = buildUpdatedUser();
+      await onSaveUser(updatedUser);
+      showToast('Profil pengguna berhasil diperbarui!');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal memperbarui profil.');
+    }
   };
 
   const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -221,32 +228,40 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       const compressedDataUrl = await resizeAvatarImage(file, 400);
       setAvatarUrl(compressedDataUrl);
       setAvatarUrlDraft(compressedDataUrl);
-      onSaveUser(buildUpdatedUser({ avatarUrl: compressedDataUrl }));
+      await onSaveUser(buildUpdatedUser({ avatarUrl: compressedDataUrl }));
       showToast('Foto profil berhasil diperbarui!');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Gagal memproses foto profil.');
     }
   };
 
-  const handleApplyAvatarUrl = () => {
+  const handleApplyAvatarUrl = async () => {
     const safeUrl = sanitizeSafeImageUrl(avatarUrlDraft, '');
     if (!safeUrl) {
       setErrorMessage('Masukkan URL gambar HTTP/HTTPS yang valid.');
       return;
     }
-    setAvatarUrl(safeUrl);
-    setAvatarUrlDraft(safeUrl);
-    setShowAvatarUrlInput(false);
-    onSaveUser(buildUpdatedUser({ avatarUrl: safeUrl }));
-    showToast('Foto profil berhasil diperbarui!');
+    try {
+      setAvatarUrl(safeUrl);
+      setAvatarUrlDraft(safeUrl);
+      setShowAvatarUrlInput(false);
+      await onSaveUser(buildUpdatedUser({ avatarUrl: safeUrl }));
+      showToast('Foto profil berhasil diperbarui!');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal memperbarui foto profil.');
+    }
   };
 
-  const handleResetAvatar = () => {
-    setAvatarUrl(fallbackAvatar);
-    setAvatarUrlDraft('');
-    setShowAvatarUrlInput(false);
-    onSaveUser(buildUpdatedUser({ avatarUrl: fallbackAvatar }));
-    showToast('Foto profil dikembalikan ke bawaan.');
+  const handleResetAvatar = async () => {
+    try {
+      setAvatarUrl(fallbackAvatar);
+      setAvatarUrlDraft('');
+      setShowAvatarUrlInput(false);
+      await onSaveUser(buildUpdatedUser({ avatarUrl: fallbackAvatar }));
+      showToast('Foto profil dikembalikan ke bawaan.');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal mereset foto profil.');
+    }
   };
 
   const handleSaveSecurity = async (e: React.FormEvent) => {
@@ -255,9 +270,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
     const hasPasswordChange = passwordLama || passwordBaru || konfirmasiPassword;
     if (hasPasswordChange) {
-      const isCurrentValid = await verifyPasswordAsync(passwordLama, currentUser);
-      if (!isCurrentValid) {
-        setErrorMessage('Kata sandi saat ini tidak sesuai.');
+      if (!passwordLama) {
+        setErrorMessage('Masukkan kata sandi saat ini terlebih dahulu.');
         return;
       }
       if (passwordBaru.length < 6) {
@@ -268,14 +282,18 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
         setErrorMessage('Konfirmasi kata sandi baru tidak cocok.');
         return;
       }
-      const passwordHash = await hashPasswordAsync(passwordBaru);
-      const updated = buildUpdatedUser({ passwordHash });
-      delete updated.password;
-      onSaveUser(updated);
-      setPasswordLama('');
-      setPasswordBaru('');
-      setKonfirmasiPassword('');
-      showToast('Kata sandi & pengaturan keamanan berhasil diperbarui!');
+      try {
+        await onSaveUser(buildUpdatedUser(), {
+          currentPassword: passwordLama,
+          newPassword: passwordBaru,
+        });
+        setPasswordLama('');
+        setPasswordBaru('');
+        setKonfirmasiPassword('');
+        showToast('Kata sandi & pengaturan keamanan berhasil diperbarui!');
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Kata sandi saat ini tidak sesuai.');
+      }
       return;
     }
 

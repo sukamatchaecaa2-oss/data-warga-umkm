@@ -16,28 +16,19 @@ import {
   Zap
 } from 'lucide-react';
 import { User, Warga } from '../types';
-import {
-  clearFailedLogin,
-  getLockoutRemainingSeconds,
-  hashPasswordAsync,
-  recordFailedLogin,
-  sanitizeUserForStorage,
-  verifyPasswordAsync,
-} from '../utils/security';
+import { apiClient, setAuthToken } from '../services/apiClient';
 
 interface LoginPageProps {
   onLoginSuccess: (user: User) => void;
-  availableUsers: User[];
+  availableUsers?: User[];
   onRegisterUser?: (user: User) => void;
-  wargaList: Warga[];
+  wargaList?: Warga[];
   onBackToLanding?: () => void;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
-  availableUsers,
   onRegisterUser,
-  wargaList,
   onBackToLanding,
 }) => {
   // Mode: 'login' | 'register'
@@ -69,7 +60,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setSuccessMessage(null);
   };
 
-  // Handle Submit Login
+  // Handle Submit Login via NeonDB API
   const handleLoginSubmit = async (e?: React.FormEvent, customEmail?: string, customPass?: string) => {
     if (e) e.preventDefault();
     setErrorMessage(null);
@@ -87,51 +78,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    const lockedSec = getLockoutRemainingSeconds(targetEmail);
-    if (lockedSec > 0) {
-      setErrorMessage(`Terlalu banyak percobaan login gagal. Coba lagi dalam ${lockedSec} detik.`);
-      return;
-    }
-
     setIsLoading(true);
 
     try {
-      const matchedUser = availableUsers.find(
-        (u) =>
-          u.email.toLowerCase() === targetEmail ||
-          u.secondaryEmail?.toLowerCase() === targetEmail ||
-          (u.nik && u.nik === targetEmail)
+      const res = await apiClient.login(targetEmail, targetPassword);
+      setAuthToken(res.token);
+      setIsLoading(false);
+      onLoginSuccess(res.user);
+    } catch (err) {
+      setIsLoading(false);
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat memverifikasi akun.'
       );
-
-      if (!matchedUser) {
-        recordFailedLogin(targetEmail);
-        setIsLoading(false);
-        setErrorMessage('Email/NIK atau password yang Anda masukkan salah.');
-        return;
-      }
-
-      const isValid = await verifyPasswordAsync(targetPassword, matchedUser);
-      if (!isValid) {
-        const lockSec = recordFailedLogin(targetEmail);
-        setIsLoading(false);
-        setErrorMessage(
-          lockSec > 0
-            ? `Terlalu banyak percobaan gagal. Akun dikunci sementara selama ${lockSec} detik.`
-            : 'Email/NIK atau password yang Anda masukkan salah.'
-        );
-        return;
-      }
-
-      clearFailedLogin(targetEmail);
-      setIsLoading(false);
-      onLoginSuccess(sanitizeUserForStorage(matchedUser));
-    } catch {
-      setIsLoading(false);
-      setErrorMessage('Terjadi kesalahan saat memverifikasi akun.');
     }
   };
 
-  // Handle Registrasi Akun Baru
+  // Handle Registrasi Akun Baru via NeonDB API
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -153,40 +115,31 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    const existing = availableUsers.find(
-      (u) => u.email.toLowerCase() === cleanEmail || (cleanNik && u.nik === cleanNik)
-    );
-    if (existing) {
-      setErrorMessage('Alamat Gmail atau NIK ini sudah terdaftar. Silakan langsung login.');
-      return;
+    setIsLoading(true);
+    try {
+      const res = await apiClient.register({
+        name: regNama.trim() || 'Warga Desa',
+        email: cleanEmail,
+        password: regPassword,
+        nik: cleanNik,
+        phone: regPhone.trim() || undefined,
+      });
+
+      if (onRegisterUser) {
+        onRegisterUser(res.user);
+      }
+
+      setIsLoading(false);
+      setSuccessMessage('Pendaftaran berhasil! Silakan login dengan Gmail/NIK dan Password Anda.');
+      setEmail(cleanEmail);
+      setPassword('');
+      setIsRegisterMode(false);
+    } catch (err) {
+      setIsLoading(false);
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Gagal mendaftarkan akun baru.'
+      );
     }
-
-    const matchedWarga = wargaList.find((w) => w.nik === cleanNik);
-    const passwordHash = await hashPasswordAsync(regPassword);
-
-    const newUser: User = {
-      id: `usr_${Date.now()}`,
-      name: regNama.trim() || matchedWarga?.namaLengkap || 'Warga Desa',
-      email: cleanEmail,
-      passwordHash,
-      role: 'warga',
-      nik: cleanNik,
-      phone: regPhone.trim() || matchedWarga?.noHp || '081234567890',
-      avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
-      jabatan: 'Warga Mandiri',
-      alamatKantor: matchedWarga ? `${matchedWarga.alamat}, RT ${matchedWarga.rt} / RW ${matchedWarga.rw}` : 'Desa Sukamaju',
-      rw: matchedWarga?.rw || '01',
-      rt: matchedWarga?.rt || '01',
-    };
-
-    if (onRegisterUser) {
-      onRegisterUser(newUser);
-    }
-
-    setSuccessMessage('Pendaftaran berhasil! Silakan login dengan Gmail/NIK dan Password Anda.');
-    setEmail(cleanEmail);
-    setPassword('');
-    setIsRegisterMode(false);
   };
 
   return (
