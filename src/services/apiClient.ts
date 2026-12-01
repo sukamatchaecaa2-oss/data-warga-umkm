@@ -29,18 +29,27 @@ async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T>
   }
 
   const response = await fetch(url, {
+    credentials: 'same-origin',
     ...options,
     headers,
   });
 
+  const contentType = response.headers.get('content-type') || '';
   let payload: unknown = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
+  if (contentType.includes('application/json')) {
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
   }
 
   if (!response.ok) {
+    if (response.status === 404 && !contentType.includes('application/json')) {
+      throw new Error(
+        'Server backend API belum merespons (404). Silakan muat ulang halaman atau pastikan server berjalan.'
+      );
+    }
     const errMsg =
       payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error

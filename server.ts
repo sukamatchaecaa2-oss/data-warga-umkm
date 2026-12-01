@@ -13,6 +13,7 @@ import {
   verifyAuthToken,
   verifyPasswordServer,
 } from './src/lib/serverSecurity.ts';
+import { isNeonConfigured } from './src/db/index.ts';
 import {
   createOrder,
   createWargaUser,
@@ -59,8 +60,21 @@ interface AuthenticatedRequest extends Request {
   authUser?: User;
 }
 
-const PORT = Number(process.env.PORT) || 3000;
-const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+function resolvePort(): number {
+  const idx = process.argv.indexOf('--port');
+  if (idx >= 0 && process.argv[idx + 1]) {
+    const parsed = Number(process.argv[idx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const envPort = Number(process.env.PORT);
+  if (Number.isFinite(envPort) && envPort > 0) return envPort;
+  return 3000;
+}
+
+const PORT = resolvePort();
+const IS_DEV =
+  process.argv.includes('--dev') ||
+  (process.env.NODE_ENV !== 'production' && !fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html')));
 
 async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
@@ -108,6 +122,10 @@ async function startServer(): Promise<void> {
   });
 
   // ==================== PUBLIC ROUTES ====================
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, storage: isNeonConfigured() ? 'neondb' : 'memory' });
+  });
 
   app.get('/api/public/bootstrap', async (_req, res, next) => {
     try {
@@ -665,9 +683,14 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Ensure unknown /api/* routes always return structured JSON 404
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
   // ==================== STATIC / VITE MIDDLEWARE ====================
 
-  if (!IS_PRODUCTION) {
+  if (IS_DEV) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
