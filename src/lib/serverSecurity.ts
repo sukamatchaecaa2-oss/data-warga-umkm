@@ -18,6 +18,13 @@ function getSessionSecret(): string {
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
+  const dbUrl = process.env.DATABASE_URL?.trim();
+  if (dbUrl) {
+    return crypto
+      .createHmac('sha256', 'si-warga-serverless-session-key-v1')
+      .update(dbUrl)
+      .digest('hex');
+  }
   if (!globalSec.__ephemeralSessionSecret) {
     globalSec.__ephemeralSessionSecret = crypto.randomBytes(32).toString('hex');
   }
